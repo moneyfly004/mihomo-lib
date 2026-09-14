@@ -201,10 +201,11 @@ func injectTunFd(configBytes []byte, tunFd int32) ([]byte, error) {
 		return configBytes, nil
 	}
 	tun["file-descriptor"] = int(tunFd)
-	// Android 场景：VpnService 已全量下发路由(0.0.0.0/0)与地址，
-	// 内核不要再尝试 auto-route/探测默认接口（非 root 下会失败/告警）
-	tun["auto-route"] = false
-	tun["auto-detect-interface"] = false
+	// 平台相关的 tun 默认值（见 tunfd_*.go）：
+	//  Android：不 auto-route、不探测接口（VpnService 已下发，进程已排除）
+	//  iOS(darwin)：不 auto-route，但**必须** auto-detect-interface ——
+	//    否则扩展进程自己的出站流量会被自己的隧道抓回来自环
+	applyTunDefaults(tun)
 	out, err := yaml.Marshal(doc)
 	if err != nil {
 		return nil, err
