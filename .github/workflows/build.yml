@@ -150,7 +150,8 @@ jobs:
           test -d Mihomelib.xcframework/ios-arm64_x86_64-simulator/Mihomelib.framework
           zip -qry Mihomelib.xcframework.zip Mihomelib.xcframework
           ls -lh Mihomelib.xcframework.zip
-          sha256sum Mihomelib.xcframework.zip > Mihomelib.xcframework.zip.sha256sum
+          # macOS runner 没有 sha256sum（那是 GNU coreutils），用 shasum
+          shasum -a 256 Mihomelib.xcframework.zip > Mihomelib.xcframework.zip.sha256sum
 
       - uses: actions/upload-artifact@v4
         with:
