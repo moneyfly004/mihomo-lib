@@ -1,2 +1,6 @@
 *.aar
 *.jar
+Mihomelib.xcframework/
+Mihomelib.xcframework.zip
+Mihomelib.xcframework.zip.sha256sum
+libmihomo.aar.sha256sum

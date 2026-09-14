@@ -1,15 +1,18 @@
-name: Build & Release libmihomo.aar
+name: Build & Release mihomo 内核库（Android aar + iOS xcframework）
 
-# MoneyFly Android 内核发布仓库：
-# 把官方 MetaCubeX/mihomo（无 fork）用 gomobile bind 编译成 libmihomo.aar，
-# 发布到 GitHub Releases；MoneyFly 主仓库构建 APK 时直接下载该 aar（秒级），
+# MoneyFly 内核发布仓库：
+# 把官方 MetaCubeX/mihomo（无 fork）用 gomobile bind 编译成
+#   - libmihomo.aar          → Android（VpnService + 进程内内核）
+#   - Mihomelib.xcframework  → iOS（NetworkExtension PacketTunnel 扩展内内核）
+# 发布到 GitHub Releases；MoneyFly 主仓库构建时直接下载（秒级），
 # 不在主仓库每次现编内核（省 10~20 分钟/次）。
 #
 # 触发：
 #   1) workflow_dispatch：手动指定版本（如 1.19.30；留空 = 官方最新稳定版）
 #   2) schedule（每天 UTC 03:00）：自动检测官方新稳定版并发布
 #   3) push tag v*：直接按 tag 版本发布
-# 幂等：某版本 release 已存在则跳过编译（不会重复发布）。
+# 幂等：**按资产粒度**判断 —— 某版本已发布但缺某个资产（例如早期版本只有 aar）
+#       时只补编缺失的那个，不会重复发布已有产物。
 
 on:
   workflow_dispatch:
@@ -34,41 +37,48 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
-      skip: ${{ steps.v.outputs.skip }}
+      need_android: ${{ steps.v.outputs.need_android }}
+      need_ios: ${{ steps.v.outputs.need_ios }}
+      need_release: ${{ steps.v.outputs.need_release }}
     steps:
       - uses: actions/checkout@v4
       - id: v
         run: |
           VERSION="${{ github.event.inputs.version }}"
-          # push tag 时取 tag 版本
           if [ -z "$VERSION" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VERSION="${{ github.ref_name }}"
             VERSION="${VERSION#v}"
           fi
-          # 未指定 → 官方最新稳定版
           if [ -z "$VERSION" ]; then
             VERSION="$(curl -s https://api.github.com/repos/MetaCubeX/mihomo/releases/latest \
               | python3 -c "import json,sys;print(json.load(sys.stdin)['tag_name'].lstrip('v'))")"
           fi
           echo "目标版本: v$VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          # 幂等：该版本已发布则跳过
+
+          # 按资产粒度判断缺件：缺什么编什么
           if gh release view "v$VERSION" --repo "${{ env.REPO }}" >/dev/null 2>&1; then
-            echo "release v$VERSION 已存在，跳过"
-            echo "skip=true" >> "$GITHUB_OUTPUT"
+            ASSETS="$(gh release view "v$VERSION" --repo "${{ env.REPO }}" --json assets \
+              -q '.assets[].name')"
+            if echo "$ASSETS" | grep -qx "libmihomo.aar"; then NA=false; else NA=true; fi
+            if echo "$ASSETS" | grep -qx "Mihomelib.xcframework.zip"; then NI=false; else NI=true; fi
+            echo "release v$VERSION 已存在（aar 缺失=$NA, xcframework 缺失=$NI）"
+            echo "need_release=false" >> "$GITHUB_OUTPUT"
           else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "release v$VERSION 不存在，将新建"
+            NA=true; NI=true
+            echo "need_release=true" >> "$GITHUB_OUTPUT"
           fi
+          echo "need_android=$NA" >> "$GITHUB_OUTPUT"
+          echo "need_ios=$NI" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
 
-  build:
-    name: 编译并发布 libmihomo.aar v${{ needs.detect.outputs.version }}
+  android:
+    name: libmihomo.aar v${{ needs.detect.outputs.version }}
     needs: detect
-    if: needs.detect.outputs.skip == 'false' && needs.detect.outputs.version != ''
+    if: needs.detect.outputs.need_android == 'true' && needs.detect.outputs.version != ''
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -87,6 +97,9 @@ jobs:
         run: |
           go mod download
           go get github.com/metacubex/mihomo@v${{ needs.detect.outputs.version }}
+          # gomobile 新版要求模块里有 tool 指令，否则 bind 直接报
+          # "requires golang.org/x/mobile in the current module"
+          go get -tool golang.org/x/mobile/cmd/gobind || true
           go mod tidy
           go install golang.org/x/mobile/cmd/gomobile@latest
           export PATH="$PATH:$(go env GOPATH)/bin"
@@ -100,13 +113,87 @@ jobs:
           ls -lh libmihomo.aar
           sha256sum libmihomo.aar > libmihomo.aar.sha256sum
 
-      - name: 发布 Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mihomo-android
+          path: |
+            libmihomo.aar
+            libmihomo.aar.sha256sum
+
+  ios:
+    name: Mihomelib.xcframework v${{ needs.detect.outputs.version }}
+    needs: detect
+    if: needs.detect.outputs.need_ios == 'true' && needs.detect.outputs.version != ''
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: go.sum
+
+      # iOS 用官方同一套 tag（mihomo 官方发行版即 `-tags with_gvisor`）。
+      # 不带 `cmfa`：那是 Android(VpnService) 专属行为，iOS 上无意义。
+      - name: 编译 Mihomelib.xcframework（gomobile bind -target=ios）
+        run: |
+          go mod download
+          go get github.com/metacubex/mihomo@v${{ needs.detect.outputs.version }}
+          go get -tool golang.org/x/mobile/cmd/gobind
+          go mod tidy
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          gomobile init
+          gomobile bind -target=ios -tags "with_gvisor" -o Mihomelib.xcframework .
+          # 双切片自检：真机 arm64 与模拟器都必须存在，否则主仓库链接会失败
+          test -d Mihomelib.xcframework/ios-arm64/Mihomelib.framework
+          test -d Mihomelib.xcframework/ios-arm64_x86_64-simulator/Mihomelib.framework
+          zip -qry Mihomelib.xcframework.zip Mihomelib.xcframework
+          ls -lh Mihomelib.xcframework.zip
+          sha256sum Mihomelib.xcframework.zip > Mihomelib.xcframework.zip.sha256sum
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mihomo-ios
+          path: |
+            Mihomelib.xcframework.zip
+            Mihomelib.xcframework.zip.sha256sum
+
+  publish:
+    name: 发布/补齐资产
+    needs: [detect, android, ios]
+    if: |
+      always() &&
+      needs.detect.outputs.version != '' &&
+      (needs.detect.outputs.need_android == 'true' || needs.detect.outputs.need_ios == 'true') &&
+      needs.android.result != 'failure' && needs.ios.result != 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: dist
+
+      - name: 列出待发布产物
+        run: ls -lh dist
+
+      - name: 创建或补齐 Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -e
           VERSION="${{ needs.detect.outputs.version }}"
-          gh release create "v$VERSION" \
-            --repo "${{ env.REPO }}" \
-            --title "libmihomo v$VERSION (mihomo $VERSION)" \
-            --notes "MoneyFly Android 内核库（官方 MetaCubeX/mihomo v$VERSION，gomobile bind，无 fork）。Java 包：top.moneyfly.mihomelib.Mihomelib" \
-            libmihomo.aar libmihomo.aar.sha256sum
+          REPO="${{ env.REPO }}"
+          if [ "${{ needs.detect.outputs.need_release }}" = "true" ]; then
+            gh release create "v$VERSION" --repo "$REPO" \
+              --title "mihomo 内核库 v$VERSION (mihomo $VERSION)" \
+              --notes "MoneyFly 内核库（官方 MetaCubeX/mihomo v$VERSION，gomobile bind，无 fork）。
+          - libmihomo.aar：Android（Java 包 top.moneyfly.mihomelib.Mihomelib）
+          - Mihomelib.xcframework.zip：iOS（Swift 模块 Mihomelib，供 NetworkExtension 扩展使用）" \
+              dist/*
+          else
+            gh release upload "v$VERSION" --repo "$REPO" --clobber dist/*
+          fi
+          gh release view "v$VERSION" --repo "$REPO" --json assets -q '.assets[].name'
