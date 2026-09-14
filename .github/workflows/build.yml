@@ -21,6 +21,11 @@ on:
         description: 'mihomo 内核版本（如 1.19.30；留空 = 官方最新稳定版）'
         required: false
         default: ''
+      force:
+        description: '强制重编（改动本仓库包装代码但 mihomo 版本未变时必须勾选）'
+        type: boolean
+        required: false
+        default: false
   schedule:
     - cron: '0 3 * * *'
   push:
@@ -55,6 +60,19 @@ jobs:
           fi
           echo "目标版本: v$VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          # 强制重编：跳过「资产已存在」判断（改动本仓库包装代码时用）
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            echo "force=true，强制重编两个资产"
+            echo "need_android=true" >> "$GITHUB_OUTPUT"
+            echo "need_ios=true" >> "$GITHUB_OUTPUT"
+            if gh release view "v$VERSION" --repo "${{ env.REPO }}" >/dev/null 2>&1; then
+              echo "need_release=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "need_release=true" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
 
           # 按资产粒度判断缺件：缺什么编什么
           if gh release view "v$VERSION" --repo "${{ env.REPO }}" >/dev/null 2>&1; then

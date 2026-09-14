@@ -10,9 +10,9 @@
 package mihomelib
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
-	"fmt"
 	"sync"
 	"syscall"
 
